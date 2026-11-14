@@ -33,7 +33,7 @@ func encodeCode(_ data: Data) -> String {
 }
 
 func decodeCode(_ code: String) -> Data? {
-    let body = code.uppercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
+    let body = String(code.uppercased().filter { $0.isLetter || $0.isNumber })
     guard body.hasPrefix("MACSEAL") else { return nil }
     var bits = 0, value = 0, bytes = Data()
     for c in body.dropFirst(7) {
@@ -111,7 +111,72 @@ final class CopyButtonTarget: NSObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(code, forType: .string)
         sender.title = "Copied"
+        sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
     }
+}
+
+func lockIcon() -> NSImage? {
+    let config = NSImage.SymbolConfiguration(pointSize: 44, weight: .regular)
+        .applying(NSImage.SymbolConfiguration(hierarchicalColor: .controlAccentColor))
+    return NSImage(systemSymbolName: "lock.shield.fill", accessibilityDescription: "macseal")?.withSymbolConfiguration(config)
+}
+
+func displayLines(_ code: String) -> String {
+    let groups = code.dropFirst(recoveryPrefix.count).split(separator: "-").map(String.init)
+    return [
+        recoveryPrefix + groups[0..<3].joined(separator: "-") + "-",
+        groups[3..<8].joined(separator: "-") + "-",
+        groups[8...].joined(separator: "-"),
+    ].joined(separator: "\n")
+}
+
+func codeAlert(_ code: String, _ target: CopyButtonTarget) -> NSAlert {
+    let alert = NSAlert()
+    alert.icon = lockIcon()
+    alert.messageText = "Save your recovery code"
+    alert.informativeText = "Store it in Apple Passwords. It unlocks your sealed files if this Mac is lost."
+    let width: CGFloat = 300
+    let box = NSBox(frame: NSRect(x: 0, y: 40, width: width, height: 84))
+    box.boxType = .custom
+    box.borderWidth = 0
+    box.cornerRadius = 8
+    box.fillColor = .quaternarySystemFill
+    box.contentViewMargins = .zero
+    let codeField = NSTextField(labelWithString: displayLines(code))
+    codeField.isSelectable = true
+    codeField.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+    codeField.alignment = .center
+    codeField.frame = NSRect(x: 0, y: 12, width: width, height: 60)
+    box.contentView?.addSubview(codeField)
+    let copyButton = NSButton(title: "Copy code", target: target, action: #selector(CopyButtonTarget.copyCode(_:)))
+    copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+    copyButton.imagePosition = .imageLeading
+    copyButton.bezelStyle = .rounded
+    copyButton.sizeToFit()
+    copyButton.frame.origin = NSPoint(x: (width - copyButton.frame.width) / 2, y: 0)
+    let accessory = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 124))
+    accessory.addSubview(box)
+    accessory.addSubview(copyButton)
+    alert.accessoryView = accessory
+    alert.addButton(withTitle: "I saved it")
+    alert.addButton(withTitle: "Cancel")
+    return alert
+}
+
+func checkAlert(_ note: String) -> (NSAlert, NSTextField) {
+    let alert = NSAlert()
+    alert.icon = lockIcon()
+    alert.messageText = "Confirm you saved it"
+    alert.informativeText = note + "Type the last group of your recovery code."
+    let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 28))
+    input.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+    input.alignment = .center
+    input.placeholderString = "XXXX"
+    alert.accessoryView = input
+    alert.window.initialFirstResponder = input
+    alert.addButton(withTitle: "Confirm")
+    alert.addButton(withTitle: "Back").keyEquivalent = "\u{1b}"
+    return (alert, input)
 }
 
 func confirmSaved(_ code: String) -> Bool {
@@ -122,39 +187,13 @@ func confirmSaved(_ code: String) -> Bool {
     var note = ""
     while true {
         NSApp.activate(ignoringOtherApps: true)
-        let show = NSAlert()
-        show.messageText = "macseal recovery code"
-        show.informativeText = "Save this code in Apple Passwords. It unlocks your sealed files if this Mac is lost."
-        let codeField = NSTextField(wrappingLabelWithString: code)
-        codeField.isSelectable = true
-        codeField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        codeField.frame = NSRect(x: 0, y: 36, width: 300, height: 72)
-        let copyButton = NSButton(title: "Copy", target: target, action: #selector(CopyButtonTarget.copyCode(_:)))
-        copyButton.frame = NSRect(x: 0, y: 0, width: 90, height: 28)
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 108))
-        accessory.addSubview(codeField)
-        accessory.addSubview(copyButton)
-        show.accessoryView = accessory
-        show.addButton(withTitle: "I saved it")
-        show.addButton(withTitle: "Cancel")
-        guard show.runModal() == .alertFirstButtonReturn else { return false }
-        let check = NSAlert()
-        check.messageText = "Confirm you saved the code"
-        check.informativeText = note + "Type the last group of the code."
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
-        check.accessoryView = input
-        check.window.initialFirstResponder = input
-        check.addButton(withTitle: "Confirm")
-        check.addButton(withTitle: "Show code again")
-        check.addButton(withTitle: "Cancel")
-        switch check.runModal() {
-        case .alertFirstButtonReturn:
+        guard codeAlert(code, target).runModal() == .alertFirstButtonReturn else { return false }
+        let (check, input) = checkAlert(note)
+        if check.runModal() == .alertFirstButtonReturn {
             if input.stringValue.trimmingCharacters(in: .whitespaces).uppercased() == last { return true }
             note = "That does not match. "
-        case .alertSecondButtonReturn:
+        } else {
             note = ""
-        default:
-            return false
         }
     }
 }
