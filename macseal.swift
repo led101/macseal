@@ -117,11 +117,8 @@ final class CopyButtonTarget: NSObject {
     let code: String
     init(_ code: String) { self.code = code }
     @objc func copyCode(_ sender: NSButton) {
-        let board = NSPasteboard.general
-        board.prepareForNewContents(with: .currentHostOnly)
-        board.setString(code, forType: .string)
-        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
         sender.title = "Copied"
         sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
     }
@@ -172,7 +169,6 @@ func codeAlert(_ code: String, _ target: CopyButtonTarget) -> NSAlert {
     alert.accessoryView = accessory
     alert.addButton(withTitle: "I saved it")
     alert.addButton(withTitle: "Cancel")
-    alert.window.sharingType = .none
     return alert
 }
 
@@ -222,9 +218,7 @@ func initKeys() throws {
     let recovery = P256.KeyAgreement.PrivateKey()
     let code = encodeCode(recovery.rawRepresentation)
     print("Your recovery code is in a dialog on screen.")
-    let saved = confirmSaved(code)
-    if NSPasteboard.general.string(forType: .string) == code { NSPasteboard.general.clearContents() }
-    guard saved else { fail("cancelled; nothing was saved") }
+    guard confirmSaved(code) else { fail("cancelled; nothing was saved") }
     try save(recovery.publicKey.x963Representation, recPubURL)
     try save(se.publicKey.x963Representation, sePubURL)
     try save(se.dataRepresentation, seKeyURL)
