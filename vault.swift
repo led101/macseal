@@ -12,7 +12,46 @@ let magic = Data("VLT1".utf8)
 let pubLen = 65
 let wrapLen = 60
 let headerLen = 4 + pubLen + 2 * wrapLen
-let recoveryPrefix = "VAULT-RECOVERY-"
+let recoveryPrefix = "VAULT-"
+let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+func encodeCode(_ data: Data) -> String {
+    var bits = 0, value = 0, chars: [Character] = []
+    for byte in data {
+        value = (value << 8) | Int(byte)
+        bits += 8
+        while bits >= 5 {
+            chars.append(alphabet[(value >> (bits - 5)) & 31])
+            bits -= 5
+        }
+    }
+    if bits > 0 { chars.append(alphabet[(value << (5 - bits)) & 31]) }
+    let groups = stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }
+    return recoveryPrefix + groups.joined(separator: "-")
+}
+
+func decodeCode(_ code: String) -> Data? {
+    let body = code.uppercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
+    guard body.hasPrefix("VAULT") else { return nil }
+    var bits = 0, value = 0, bytes = Data()
+    for c in body.dropFirst(5) {
+        guard let i = alphabet.firstIndex(of: c) else { return nil }
+        value = (value << 5) | i
+        bits += 5
+        if bits >= 8 {
+            bytes.append(UInt8((value >> (bits - 8)) & 255))
+            bits -= 8
+        }
+    }
+    return bytes.count == 32 ? bytes : nil
+}
+
+func ask(_ prompt: String, echo: Bool) -> String? {
+    var buffer = [CChar](repeating: 0, count: 512)
+    let flags = RPP_REQUIRE_TTY | (echo ? RPP_ECHO_ON : 0)
+    guard readpassphrase(prompt, &buffer, buffer.count, flags) != nil else { return nil }
+    return String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+}
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("vault: \(message)\n".utf8))
@@ -59,15 +98,20 @@ func initKeys() throws {
     else { fail("access control: \(error!.takeRetainedValue())") }
     let se = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
     let recovery = P256.KeyAgreement.PrivateKey()
+    let code = encodeCode(recovery.rawRepresentation)
+    tty.write(Data("\nRecovery code (save it in Passwords, opening it now; it is not shown again):\n\(code)\n\n".utf8))
+    _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/open"), arguments: ["-a", "Passwords"])
+    let last = String(code.split(separator: "-").last!)
+    while true {
+        guard let answer = ask("Type the last group to confirm you saved it: ", echo: true) else { fail("cancelled; nothing was saved") }
+        if answer.uppercased() == last { break }
+        tty.write(Data("That does not match. Check the saved code and try again.\n".utf8))
+    }
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try save(se.dataRepresentation, seKeyURL)
     try save(se.publicKey.x963Representation, sePubURL)
     try save(recovery.publicKey.x963Representation, recPubURL)
-    tty.write(Data("""
-        Recovery code (save it in Apple Passwords now; it is not shown again):
-        \(recoveryPrefix)\(recovery.rawRepresentation.base64EncodedString())
-
-        """.utf8))
+    tty.write(Data("Saved. vault is ready.\n".utf8))
 }
 
 func seal() throws {
@@ -98,11 +142,8 @@ func open(reason: String) throws {
 
 func recover() throws {
     let v = parse(FileHandle.standardInput.readDataToEndOfFile())
-    var buffer = [CChar](repeating: 0, count: 512)
-    guard readpassphrase("Recovery code: ", &buffer, buffer.count, RPP_REQUIRE_TTY) != nil else { fail("recover needs a terminal") }
-    let code = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard code.hasPrefix(recoveryPrefix), let raw = Data(base64Encoded: String(code.dropFirst(recoveryPrefix.count)))
-    else { fail("invalid recovery code") }
+    guard let code = ask("Recovery code: ", echo: false) else { fail("recover needs a terminal") }
+    guard let raw = decodeCode(code) else { fail("invalid recovery code") }
     let recovery = try P256.KeyAgreement.PrivateKey(rawRepresentation: raw)
     let shared = try recovery.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: v.eph))
     try openBody(v, try unwrap(shared, eph: v.eph, recipient: recovery.publicKey.x963Representation, wrap: v.recWrap))

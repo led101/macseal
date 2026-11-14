@@ -9,7 +9,7 @@ swiftc -O vault.swift -o ~/.local/bin/vault
 vault init
 ```
 
-`init` shows a recovery code once. Save it in Apple Passwords.
+`init` shows a recovery code (`VAULT-XXXX-…`) once and opens Passwords so you can save it. Nothing is written until you type back its last group.
 
 ## Use
 
