@@ -109,20 +109,29 @@ func confirmSaved(_ code: String) -> Bool {
     installEditMenu()
     let last = String(code.split(separator: "-").last!)
     var note = ""
+    var copied = false
     while true {
         NSApp.activate(ignoringOtherApps: true)
         let show = NSAlert()
         show.messageText = "macseal recovery code"
-        show.informativeText = "Save this code in Apple Passwords. It unlocks your sealed files if this Mac is lost. It is never printed to the terminal."
-        let codeField = NSTextField(string: code)
-        codeField.isEditable = false
+        show.informativeText = "Save this code in Apple Passwords. It unlocks your sealed files if this Mac is lost."
+            + (copied ? "\n\nCopied to the clipboard." : "")
+        let codeField = NSTextField(wrappingLabelWithString: code)
         codeField.isSelectable = true
         codeField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        codeField.frame = NSRect(x: 0, y: 0, width: 580, height: 24)
+        codeField.frame = NSRect(x: 0, y: 0, width: 300, height: 72)
         show.accessoryView = codeField
         show.addButton(withTitle: "I saved it")
+        show.addButton(withTitle: "Copy code")
         show.addButton(withTitle: "Cancel")
-        guard show.runModal() == .alertFirstButtonReturn else { return false }
+        let choice = show.runModal()
+        if choice == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            copied = true
+            continue
+        }
+        guard choice == .alertFirstButtonReturn else { return false }
         let check = NSAlert()
         check.messageText = "Confirm you saved the code"
         check.informativeText = note + "Type the last group of the code."
@@ -167,7 +176,7 @@ func initKeys() throws {
 func seal() throws {
     requireInit()
     requirePipedInput("seal")
-    if isatty(1) != 0 { fail("refusing to print encrypted data to the terminal. Add > file.macseal") }
+    if isatty(1) != 0 { fail(usage) }
     let sePub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: sePubURL))
     let recPub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: recPubURL))
     let plain = FileHandle.standardInput.readDataToEndOfFile()
