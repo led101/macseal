@@ -6,6 +6,7 @@ import LocalAuthentication
 let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
     .appendingPathComponent(".config/macseal")
 let seKeyURL = dir.appendingPathComponent("se.key")
+let sePubURL = dir.appendingPathComponent("se.pub")
 let recPubURL = dir.appendingPathComponent("recovery.pub")
 let magic = Data("MSL1".utf8)
 let pubLen = 65
@@ -238,6 +239,7 @@ func initKeys() throws {
     if NSPasteboard.general.string(forType: .string) == code { NSPasteboard.general.clearContents() }
     guard saved else { fail("cancelled; nothing was saved") }
     try save(recovery.publicKey.x963Representation, recPubURL)
+    try save(se.publicKey.x963Representation, sePubURL)
     try save(se.dataRepresentation, seKeyURL)
     print("Saved. macseal is ready.")
 }
@@ -246,7 +248,7 @@ func seal() throws {
     requireInit()
     requirePipedInput("seal")
     if isatty(1) != 0 { showUsage() }
-    let sePub = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: Data(contentsOf: seKeyURL)).publicKey
+    let sePub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: sePubURL))
     let recPub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: recPubURL))
     let plain = FileHandle.standardInput.readDataToEndOfFile()
     let dek = SymmetricKey(size: .bits256)
