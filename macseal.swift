@@ -4,15 +4,15 @@ import Foundation
 import LocalAuthentication
 
 let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
-    .appendingPathComponent(".config/vault")
+    .appendingPathComponent(".config/macseal")
 let seKeyURL = dir.appendingPathComponent("se.key")
 let sePubURL = dir.appendingPathComponent("se.pub")
 let recPubURL = dir.appendingPathComponent("recovery.pub")
-let magic = Data("VLT1".utf8)
+let magic = Data("MSL1".utf8)
 let pubLen = 65
 let wrapLen = 60
 let headerLen = 4 + pubLen + 2 * wrapLen
-let recoveryPrefix = "VAULT-"
+let recoveryPrefix = "MACSEAL-"
 let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
 func encodeCode(_ data: Data) -> String {
@@ -32,9 +32,9 @@ func encodeCode(_ data: Data) -> String {
 
 func decodeCode(_ code: String) -> Data? {
     let body = code.uppercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
-    guard body.hasPrefix("VAULT") else { return nil }
+    guard body.hasPrefix("MACSEAL") else { return nil }
     var bits = 0, value = 0, bytes = Data()
-    for c in body.dropFirst(5) {
+    for c in body.dropFirst(7) {
         guard let i = alphabet.firstIndex(of: c) else { return nil }
         value = (value << 5) | i
         bits += 5
@@ -54,7 +54,7 @@ func ask(_ prompt: String, echo: Bool) -> String? {
 }
 
 func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(Data("vault: \(message)\n".utf8))
+    FileHandle.standardError.write(Data("macseal: \(message)\n".utf8))
     exit(1)
 }
 
@@ -65,7 +65,7 @@ func save(_ data: Data, _ url: URL) throws {
 
 func wrapKey(_ shared: SharedSecret, eph: Data, recipient: Data) -> SymmetricKey {
     shared.hkdfDerivedSymmetricKey(
-        using: SHA256.self, salt: eph + recipient, sharedInfo: Data("vault-wrap".utf8), outputByteCount: 32)
+        using: SHA256.self, salt: eph + recipient, sharedInfo: Data("macseal-wrap".utf8), outputByteCount: 32)
 }
 
 func unwrap(_ shared: SharedSecret, eph: Data, recipient: Data, wrap: Data) throws -> SymmetricKey {
@@ -75,7 +75,7 @@ func unwrap(_ shared: SharedSecret, eph: Data, recipient: Data, wrap: Data) thro
 
 func parse(_ input: Data) -> (header: Data, eph: Data, seWrap: Data, recWrap: Data, body: Data) {
     let d = Data(input)
-    guard d.count > headerLen, d.prefix(4) == magic else { fail("not a vault file") }
+    guard d.count > headerLen, d.prefix(4) == magic else { fail("not a macseal file") }
     return (
         d.subdata(in: 0..<headerLen),
         d.subdata(in: 4..<4 + pubLen),
@@ -111,7 +111,7 @@ func initKeys() throws {
     try save(se.dataRepresentation, seKeyURL)
     try save(se.publicKey.x963Representation, sePubURL)
     try save(recovery.publicKey.x963Representation, recPubURL)
-    tty.write(Data("Saved. vault is ready.\n".utf8))
+    tty.write(Data("Saved. macseal is ready.\n".utf8))
 }
 
 func seal() throws {
@@ -154,9 +154,9 @@ do {
     switch args.first {
     case "init": try initKeys()
     case "seal": try seal()
-    case "open": try open(reason: args.count > 1 ? args[1] : "decrypt a vault file")
+    case "open": try open(reason: args.count > 1 ? args[1] : "decrypt a macseal file")
     case "recover": try recover()
-    default: fail("usage: vault init | seal < plain > file.vault | open [reason] < file.vault | recover < file.vault")
+    default: fail("usage: macseal init | seal < plain > file.macseal | open [reason] < file.macseal | recover < file.macseal")
     }
 } catch {
     fail("\(error)")
