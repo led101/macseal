@@ -1,32 +1,35 @@
 import AppKit
 import CryptoKit
-import Darwin
 import Foundation
 import LocalAuthentication
 
 let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
     .appendingPathComponent(".config/macseal")
 let seKeyURL = dir.appendingPathComponent("se.key")
-let sePubURL = dir.appendingPathComponent("se.pub")
 let recPubURL = dir.appendingPathComponent("recovery.pub")
 let magic = Data("MSL1".utf8)
 let pubLen = 65
 let wrapLen = 60
 let headerLen = magic.count + pubLen + 2 * wrapLen
-let recoveryPrefix = "MACSEAL-"
+let minBodyLen = 28
+let codePrefix = "MACSEAL"
 let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 let usage = """
     macseal init                                   set up (once per Mac)
-    macseal seal < secrets.json > secrets.macseal  encrypt: read secrets.json, save the encrypted version
+    macseal seal < secrets.json > secrets.macseal  encrypt
     macseal open "why" < secrets.macseal           decrypt (Touch ID), print the contents
     macseal recover < secrets.macseal              decrypt with the recovery code instead
 
     """
 
-func showUsage(_ problem: String? = nil) -> Never {
-    FileHandle.standardError.write(Data(((problem.map { "macseal: \($0)\n\n" } ?? "") + usage).utf8))
+func die(_ text: String) -> Never {
+    FileHandle.standardError.write(Data(text.utf8))
     exit(1)
 }
+
+func fail(_ message: String) -> Never { die("macseal: \(message)\n") }
+
+func showUsage(_ problem: String? = nil) -> Never { die((problem.map { "macseal: \($0)\n\n" } ?? "") + usage) }
 
 func encodeCode(_ data: Data) -> String {
     var bits = 0, value = 0, chars: [Character] = []
@@ -40,17 +43,14 @@ func encodeCode(_ data: Data) -> String {
     }
     if bits > 0 { chars.append(alphabet[(value << (5 - bits)) & 31]) }
     let groups = stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }
-    return recoveryPrefix + groups.joined(separator: "-")
+    return ([codePrefix] + groups).joined(separator: "-")
 }
 
 func decodeCode(_ code: String) -> Data? {
-    let prefix = recoveryPrefix.filter { $0.isLetter }
-    let cleaned = String(code.uppercased().filter { $0.isLetter || $0.isNumber })
-    guard cleaned.hasPrefix(prefix) else { return nil }
-    let body = cleaned.dropFirst(prefix.count)
-        .replacingOccurrences(of: "O", with: "0").replacingOccurrences(of: "I", with: "1").replacingOccurrences(of: "L", with: "1")
+    let cleaned = code.uppercased().filter { $0.isLetter || $0.isNumber }
+    guard cleaned.hasPrefix(codePrefix) else { return nil }
     var bits = 0, value = 0, bytes = Data()
-    for c in body {
+    for c in cleaned.dropFirst(codePrefix.count) {
         guard let i = alphabet.firstIndex(of: c) else { return nil }
         value = (value << 5) | i
         bits += 5
@@ -62,17 +62,18 @@ func decodeCode(_ code: String) -> Data? {
     return bytes.count == 32 ? bytes : nil
 }
 
-func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(Data("macseal: \(message)\n".utf8))
-    exit(1)
-}
-
 func requirePipedInput(_ what: String) {
     if isatty(0) != 0 { showUsage("nothing to \(what)") }
 }
 
 func requireInit() {
-    if !FileManager.default.fileExists(atPath: sePubURL.path) { fail("not set up yet. Run: macseal init") }
+    if !FileManager.default.fileExists(atPath: seKeyURL.path) { fail("not set up yet. Run: macseal init") }
+}
+
+func inputName() -> String {
+    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard path.withUnsafeMutableBytes({ fcntl(0, F_GETPATH, $0.baseAddress!) }) == 0 else { return "piped input" }
+    return String(cString: path).replacingOccurrences(of: NSHomeDirectory(), with: "~")
 }
 
 func save(_ data: Data, _ url: URL) throws {
@@ -85,30 +86,28 @@ func wrapKey(_ shared: SharedSecret, eph: Data, recipient: Data) -> SymmetricKey
         using: SHA256.self, salt: eph + recipient, sharedInfo: Data("macseal-wrap".utf8), outputByteCount: 32)
 }
 
-func unwrap(_ shared: SharedSecret, eph: Data, recipient: Data, wrap: Data) throws -> SymmetricKey {
-    let key = wrapKey(shared, eph: eph, recipient: recipient)
-    return SymmetricKey(data: try AES.GCM.open(AES.GCM.SealedBox(combined: wrap), using: key))
-}
-
 struct Sealed {
     let header: Data
-    let eph: Data
+    let eph: P256.KeyAgreement.PublicKey
+    let ephData: Data
     let seWrap: Data
     let recWrap: Data
     let body: Data
 
-    init(_ input: Data) {
-        let d = Data(input)
-        guard d.count > headerLen, d.prefix(magic.count) == magic else { fail("not a macseal file") }
+    init(_ d: Data) throws {
+        guard d.count >= headerLen + minBodyLen, d.prefix(magic.count) == magic else { fail("not a macseal file") }
         let wraps = magic.count + pubLen
         header = d.subdata(in: 0..<headerLen)
-        eph = d.subdata(in: magic.count..<wraps)
+        ephData = d.subdata(in: magic.count..<wraps)
+        eph = try P256.KeyAgreement.PublicKey(x963Representation: ephData)
         seWrap = d.subdata(in: wraps..<wraps + wrapLen)
         recWrap = d.subdata(in: wraps + wrapLen..<headerLen)
         body = d.subdata(in: headerLen..<d.count)
     }
 
-    func write(_ dek: SymmetricKey) throws {
+    func decrypt(with key: P256.KeyAgreement.PublicKey, shared: SharedSecret, wrap: Data) throws {
+        let wrapping = wrapKey(shared, eph: ephData, recipient: key.x963Representation)
+        let dek = try SymmetricKey(data: AES.GCM.open(AES.GCM.SealedBox(combined: wrap), using: wrapping))
         FileHandle.standardOutput.write(try AES.GCM.open(AES.GCM.SealedBox(combined: body), using: dek, authenticating: header))
     }
 }
@@ -129,8 +128,11 @@ final class CopyButtonTarget: NSObject {
     let code: String
     init(_ code: String) { self.code = code }
     @objc func copyCode(_ sender: NSButton) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(code, forType: .string)
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        board.setString(code, forType: .string)
+        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         sender.title = "Copied"
         sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
     }
@@ -143,11 +145,11 @@ func lockIcon() -> NSImage? {
 }
 
 func displayLines(_ code: String) -> String {
-    let groups = code.dropFirst(recoveryPrefix.count).split(separator: "-").map(String.init)
+    let groups = code.split(separator: "-").map(String.init)
     return [
-        recoveryPrefix + groups[0..<3].joined(separator: "-") + "-",
-        groups[3..<8].joined(separator: "-") + "-",
-        groups[8...].joined(separator: "-"),
+        groups[0..<4].joined(separator: "-") + "-",
+        groups[4..<9].joined(separator: "-") + "-",
+        groups[9...].joined(separator: "-"),
     ].joined(separator: "\n")
 }
 
@@ -181,6 +183,7 @@ func codeAlert(_ code: String, _ target: CopyButtonTarget) -> NSAlert {
     alert.accessoryView = accessory
     alert.addButton(withTitle: "I saved it")
     alert.addButton(withTitle: "Cancel")
+    alert.window.sharingType = .none
     return alert
 }
 
@@ -221,6 +224,8 @@ func confirmSaved(_ code: String) -> Bool {
 
 func initKeys() throws {
     guard !FileManager.default.fileExists(atPath: seKeyURL.path) else { fail("already initialized: \(dir.path)") }
+    guard SecureEnclave.isAvailable else { fail("this Mac has no Secure Enclave") }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     var error: Unmanaged<CFError>?
     guard let access = SecAccessControlCreateWithFlags(
         nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], &error)
@@ -230,12 +235,10 @@ func initKeys() throws {
     let code = encodeCode(recovery.rawRepresentation)
     print("Your recovery code is in a dialog on screen.")
     let saved = confirmSaved(code)
-    if NSPasteboard.general.string(forType: .string)?.contains(code) == true { NSPasteboard.general.clearContents() }
+    if NSPasteboard.general.string(forType: .string) == code { NSPasteboard.general.clearContents() }
     guard saved else { fail("cancelled; nothing was saved") }
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    try save(se.dataRepresentation, seKeyURL)
-    try save(se.publicKey.x963Representation, sePubURL)
     try save(recovery.publicKey.x963Representation, recPubURL)
+    try save(se.dataRepresentation, seKeyURL)
     print("Saved. macseal is ready.")
 }
 
@@ -243,7 +246,7 @@ func seal() throws {
     requireInit()
     requirePipedInput("seal")
     if isatty(1) != 0 { showUsage() }
-    let sePub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: sePubURL))
+    let sePub = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: Data(contentsOf: seKeyURL)).publicKey
     let recPub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: recPubURL))
     let plain = FileHandle.standardInput.readDataToEndOfFile()
     let dek = SymmetricKey(size: .bits256)
@@ -252,33 +255,32 @@ func seal() throws {
     let ephPub = eph.publicKey.x963Representation
     var header = magic + ephPub
     for recipient in [sePub, recPub] {
-        let key = wrapKey(try eph.sharedSecretFromKeyAgreement(with: recipient), eph: ephPub, recipient: recipient.x963Representation)
+        let key = try wrapKey(eph.sharedSecretFromKeyAgreement(with: recipient), eph: ephPub, recipient: recipient.x963Representation)
         header += try AES.GCM.seal(dekBytes, using: key).combined!
     }
-    FileHandle.standardOutput.write(header + (try AES.GCM.seal(plain, using: dek, authenticating: header).combined!))
+    FileHandle.standardOutput.write(try header + AES.GCM.seal(plain, using: dek, authenticating: header).combined!)
 }
 
-func openSealed(reason: String) throws {
+func openSealed(reason: String?) throws {
     requireInit()
     requirePipedInput("open")
-    let v = Sealed(FileHandle.standardInput.readDataToEndOfFile())
+    let name = inputName()
+    let v = try Sealed(FileHandle.standardInput.readDataToEndOfFile())
     let context = LAContext()
-    context.localizedReason = reason
+    context.localizedReason = "decrypt \(name)" + (reason.map { " for \"\($0)\"" } ?? "")
     let se = try SecureEnclave.P256.KeyAgreement.PrivateKey(
         dataRepresentation: Data(contentsOf: seKeyURL), authenticationContext: context)
-    let shared = try se.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: v.eph))
-    try v.write(try unwrap(shared, eph: v.eph, recipient: se.publicKey.x963Representation, wrap: v.seWrap))
+    try v.decrypt(with: se.publicKey, shared: se.sharedSecretFromKeyAgreement(with: v.eph), wrap: v.seWrap)
 }
 
 func recover() throws {
     requirePipedInput("recover")
-    let v = Sealed(FileHandle.standardInput.readDataToEndOfFile())
+    let v = try Sealed(FileHandle.standardInput.readDataToEndOfFile())
     var buffer = [CChar](repeating: 0, count: 512)
     guard readpassphrase("Recovery code: ", &buffer, buffer.count, RPP_REQUIRE_TTY) != nil else { fail("recover needs a terminal") }
     guard let raw = decodeCode(String(cString: buffer)) else { fail("invalid recovery code") }
     let recovery = try P256.KeyAgreement.PrivateKey(rawRepresentation: raw)
-    let shared = try recovery.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: v.eph))
-    try v.write(try unwrap(shared, eph: v.eph, recipient: recovery.publicKey.x963Representation, wrap: v.recWrap))
+    try v.decrypt(with: recovery.publicKey, shared: recovery.sharedSecretFromKeyAgreement(with: v.eph), wrap: v.recWrap)
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -286,13 +288,13 @@ do {
     switch args.first {
     case "init": try initKeys()
     case "seal": try seal()
-    case "open": try openSealed(reason: args.count > 1 ? args[1] : "decrypt a macseal file")
+    case "open": try openSealed(reason: args.count > 1 ? args[1] : nil)
     case "recover": try recover()
     default: showUsage()
     }
 } catch CryptoKitError.authenticationFailure {
     fail("could not decrypt: wrong key or recovery code, or the file was modified")
-} catch let error as LAError where error.code == .userCancel || error.code == .appCancel || error.code == .systemCancel {
+} catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
     fail("cancelled")
 } catch {
     fail("\(error)")
