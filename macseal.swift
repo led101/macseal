@@ -12,7 +12,7 @@ let recPubURL = dir.appendingPathComponent("recovery.pub")
 let magic = Data("MSL1".utf8)
 let pubLen = 65
 let wrapLen = 60
-let headerLen = 4 + pubLen + 2 * wrapLen
+let headerLen = magic.count + pubLen + 2 * wrapLen
 let recoveryPrefix = "MACSEAL-"
 let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 let usage = """
@@ -44,10 +44,13 @@ func encodeCode(_ data: Data) -> String {
 }
 
 func decodeCode(_ code: String) -> Data? {
-    let body = String(code.uppercased().filter { $0.isLetter || $0.isNumber })
-    guard body.hasPrefix("MACSEAL") else { return nil }
+    let prefix = recoveryPrefix.filter { $0.isLetter }
+    let cleaned = String(code.uppercased().filter { $0.isLetter || $0.isNumber })
+    guard cleaned.hasPrefix(prefix) else { return nil }
+    let body = cleaned.dropFirst(prefix.count)
+        .replacingOccurrences(of: "O", with: "0").replacingOccurrences(of: "I", with: "1").replacingOccurrences(of: "L", with: "1")
     var bits = 0, value = 0, bytes = Data()
-    for c in body.dropFirst(7) {
+    for c in body {
         guard let i = alphabet.firstIndex(of: c) else { return nil }
         value = (value << 5) | i
         bits += 5
@@ -87,20 +90,27 @@ func unwrap(_ shared: SharedSecret, eph: Data, recipient: Data, wrap: Data) thro
     return SymmetricKey(data: try AES.GCM.open(AES.GCM.SealedBox(combined: wrap), using: key))
 }
 
-func parse(_ input: Data) -> (header: Data, eph: Data, seWrap: Data, recWrap: Data, body: Data) {
-    let d = Data(input)
-    guard d.count > headerLen, d.prefix(4) == magic else { fail("not a macseal file") }
-    return (
-        d.subdata(in: 0..<headerLen),
-        d.subdata(in: 4..<4 + pubLen),
-        d.subdata(in: 4 + pubLen..<4 + pubLen + wrapLen),
-        d.subdata(in: 4 + pubLen + wrapLen..<headerLen),
-        d.subdata(in: headerLen..<d.count)
-    )
-}
+struct Sealed {
+    let header: Data
+    let eph: Data
+    let seWrap: Data
+    let recWrap: Data
+    let body: Data
 
-func openBody(_ v: (header: Data, eph: Data, seWrap: Data, recWrap: Data, body: Data), _ dek: SymmetricKey) throws {
-    FileHandle.standardOutput.write(try AES.GCM.open(AES.GCM.SealedBox(combined: v.body), using: dek, authenticating: v.header))
+    init(_ input: Data) {
+        let d = Data(input)
+        guard d.count > headerLen, d.prefix(magic.count) == magic else { fail("not a macseal file") }
+        let wraps = magic.count + pubLen
+        header = d.subdata(in: 0..<headerLen)
+        eph = d.subdata(in: magic.count..<wraps)
+        seWrap = d.subdata(in: wraps..<wraps + wrapLen)
+        recWrap = d.subdata(in: wraps + wrapLen..<headerLen)
+        body = d.subdata(in: headerLen..<d.count)
+    }
+
+    func write(_ dek: SymmetricKey) throws {
+        FileHandle.standardOutput.write(try AES.GCM.open(AES.GCM.SealedBox(combined: body), using: dek, authenticating: header))
+    }
 }
 
 func installEditMenu() {
@@ -248,27 +258,27 @@ func seal() throws {
     FileHandle.standardOutput.write(header + (try AES.GCM.seal(plain, using: dek, authenticating: header).combined!))
 }
 
-func open(reason: String) throws {
+func openSealed(reason: String) throws {
     requireInit()
     requirePipedInput("open")
-    let v = parse(FileHandle.standardInput.readDataToEndOfFile())
+    let v = Sealed(FileHandle.standardInput.readDataToEndOfFile())
     let context = LAContext()
     context.localizedReason = reason
     let se = try SecureEnclave.P256.KeyAgreement.PrivateKey(
         dataRepresentation: Data(contentsOf: seKeyURL), authenticationContext: context)
     let shared = try se.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: v.eph))
-    try openBody(v, try unwrap(shared, eph: v.eph, recipient: se.publicKey.x963Representation, wrap: v.seWrap))
+    try v.write(try unwrap(shared, eph: v.eph, recipient: se.publicKey.x963Representation, wrap: v.seWrap))
 }
 
 func recover() throws {
     requirePipedInput("recover")
-    let v = parse(FileHandle.standardInput.readDataToEndOfFile())
+    let v = Sealed(FileHandle.standardInput.readDataToEndOfFile())
     var buffer = [CChar](repeating: 0, count: 512)
     guard readpassphrase("Recovery code: ", &buffer, buffer.count, RPP_REQUIRE_TTY) != nil else { fail("recover needs a terminal") }
     guard let raw = decodeCode(String(cString: buffer)) else { fail("invalid recovery code") }
     let recovery = try P256.KeyAgreement.PrivateKey(rawRepresentation: raw)
     let shared = try recovery.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: v.eph))
-    try openBody(v, try unwrap(shared, eph: v.eph, recipient: recovery.publicKey.x963Representation, wrap: v.recWrap))
+    try v.write(try unwrap(shared, eph: v.eph, recipient: recovery.publicKey.x963Representation, wrap: v.recWrap))
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -276,10 +286,14 @@ do {
     switch args.first {
     case "init": try initKeys()
     case "seal": try seal()
-    case "open": try open(reason: args.count > 1 ? args[1] : "decrypt a macseal file")
+    case "open": try openSealed(reason: args.count > 1 ? args[1] : "decrypt a macseal file")
     case "recover": try recover()
     default: showUsage()
     }
+} catch CryptoKitError.authenticationFailure {
+    fail("could not decrypt: wrong key or recovery code, or the file was modified")
+} catch let error as LAError where error.code == .userCancel || error.code == .appCancel || error.code == .systemCancel {
+    fail("cancelled")
 } catch {
     fail("\(error)")
 }
