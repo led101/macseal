@@ -104,34 +104,40 @@ func installEditMenu() {
     NSApp.mainMenu = main
 }
 
+final class CopyButtonTarget: NSObject {
+    let code: String
+    init(_ code: String) { self.code = code }
+    @objc func copyCode(_ sender: NSButton) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
+        sender.title = "Copied"
+    }
+}
+
 func confirmSaved(_ code: String) -> Bool {
     NSApplication.shared.setActivationPolicy(.accessory)
     installEditMenu()
     let last = String(code.split(separator: "-").last!)
+    let target = CopyButtonTarget(code)
     var note = ""
-    var copied = false
     while true {
         NSApp.activate(ignoringOtherApps: true)
         let show = NSAlert()
         show.messageText = "macseal recovery code"
         show.informativeText = "Save this code in Apple Passwords. It unlocks your sealed files if this Mac is lost."
-            + (copied ? "\n\nCopied to the clipboard." : "")
         let codeField = NSTextField(wrappingLabelWithString: code)
         codeField.isSelectable = true
         codeField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        codeField.frame = NSRect(x: 0, y: 0, width: 300, height: 72)
-        show.accessoryView = codeField
+        codeField.frame = NSRect(x: 0, y: 36, width: 300, height: 72)
+        let copyButton = NSButton(title: "Copy", target: target, action: #selector(CopyButtonTarget.copyCode(_:)))
+        copyButton.frame = NSRect(x: 0, y: 0, width: 90, height: 28)
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 108))
+        accessory.addSubview(codeField)
+        accessory.addSubview(copyButton)
+        show.accessoryView = accessory
         show.addButton(withTitle: "I saved it")
-        show.addButton(withTitle: "Copy code")
         show.addButton(withTitle: "Cancel")
-        let choice = show.runModal()
-        if choice == .alertSecondButtonReturn {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(code, forType: .string)
-            copied = true
-            continue
-        }
-        guard choice == .alertFirstButtonReturn else { return false }
+        guard show.runModal() == .alertFirstButtonReturn else { return false }
         let check = NSAlert()
         check.messageText = "Confirm you saved the code"
         check.informativeText = note + "Type the last group of the code."
