@@ -15,7 +15,18 @@ let wrapLen = 60
 let headerLen = 4 + pubLen + 2 * wrapLen
 let recoveryPrefix = "MACSEAL-"
 let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-let usage = "usage: macseal init | seal < plain > file.macseal | open [reason] < file.macseal | recover < file.macseal"
+let usage = """
+    macseal init                                   set up (once per Mac)
+    macseal seal < secrets.json > secrets.macseal  encrypt: read secrets.json, save the encrypted version
+    macseal open "why" < secrets.macseal           decrypt (Touch ID), print the contents
+    macseal recover < secrets.macseal              decrypt with the recovery code instead
+
+    """
+
+func showUsage(_ problem: String? = nil) -> Never {
+    FileHandle.standardError.write(Data(((problem.map { "macseal: \($0)\n\n" } ?? "") + usage).utf8))
+    exit(1)
+}
 
 func encodeCode(_ data: Data) -> String {
     var bits = 0, value = 0, chars: [Character] = []
@@ -54,7 +65,7 @@ func fail(_ message: String) -> Never {
 }
 
 func requirePipedInput(_ what: String) {
-    if isatty(0) != 0 { fail("nothing to \(what). \(usage)") }
+    if isatty(0) != 0 { showUsage("nothing to \(what)") }
 }
 
 func requireInit() {
@@ -221,7 +232,7 @@ func initKeys() throws {
 func seal() throws {
     requireInit()
     requirePipedInput("seal")
-    if isatty(1) != 0 { fail(usage) }
+    if isatty(1) != 0 { showUsage() }
     let sePub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: sePubURL))
     let recPub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: recPubURL))
     let plain = FileHandle.standardInput.readDataToEndOfFile()
@@ -267,7 +278,7 @@ do {
     case "seal": try seal()
     case "open": try open(reason: args.count > 1 ? args[1] : "decrypt a macseal file")
     case "recover": try recover()
-    default: fail(usage)
+    default: showUsage()
     }
 } catch {
     fail("\(error)")

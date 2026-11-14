@@ -13,14 +13,17 @@ swiftc -O macseal.swift -o ~/.local/bin/macseal && macseal init
 ## Use
 
 ```
-macseal seal < secrets.json > secrets.macseal
-macseal open "deploy.sh" < secrets.macseal | some-program
-macseal recover < secrets.macseal
+macseal init                                   set up (once per Mac)
+macseal seal < secrets.json > secrets.macseal  encrypt: read secrets.json, save the encrypted version
+macseal open "why" < secrets.macseal           decrypt (Touch ID), print the contents
+macseal recover < secrets.macseal              decrypt with the recovery code instead
 ```
 
-- `seal` needs no authentication.
-- `open` shows the Touch ID prompt with the given reason.
-- `recover` asks for the recovery code. Use it on a new Mac, or if the key is lost.
+Pipe `open` straight into a program so the plaintext never touches disk:
+
+```
+macseal open "deploy" < secrets.macseal | python3 deploy.py
+```
 
 ## Design
 
