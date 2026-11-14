@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -14,6 +15,7 @@ let wrapLen = 60
 let headerLen = 4 + pubLen + 2 * wrapLen
 let recoveryPrefix = "MACSEAL-"
 let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+let usage = "usage: macseal init | seal < plain > file.macseal | open [reason] < file.macseal | recover < file.macseal"
 
 func encodeCode(_ data: Data) -> String {
     var bits = 0, value = 0, chars: [Character] = []
@@ -46,16 +48,17 @@ func decodeCode(_ code: String) -> Data? {
     return bytes.count == 32 ? bytes : nil
 }
 
-func ask(_ prompt: String, echo: Bool) -> String? {
-    var buffer = [CChar](repeating: 0, count: 512)
-    let flags = RPP_REQUIRE_TTY | (echo ? RPP_ECHO_ON : 0)
-    guard readpassphrase(prompt, &buffer, buffer.count, flags) != nil else { return nil }
-    return String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("macseal: \(message)\n".utf8))
     exit(1)
+}
+
+func requirePipedInput(_ what: String) {
+    if isatty(0) != 0 { fail("nothing to \(what). \(usage)") }
+}
+
+func requireInit() {
+    if !FileManager.default.fileExists(atPath: sePubURL.path) { fail("not set up yet. Run: macseal init") }
 }
 
 func save(_ data: Data, _ url: URL) throws {
@@ -89,9 +92,60 @@ func openBody(_ v: (header: Data, eph: Data, seWrap: Data, recWrap: Data, body: 
     FileHandle.standardOutput.write(try AES.GCM.open(AES.GCM.SealedBox(combined: v.body), using: dek, authenticating: v.header))
 }
 
+func installEditMenu() {
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+    edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+    edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+    let item = NSMenuItem()
+    item.submenu = edit
+    let main = NSMenu()
+    main.addItem(item)
+    NSApp.mainMenu = main
+}
+
+func confirmSaved(_ code: String) -> Bool {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    installEditMenu()
+    let last = String(code.split(separator: "-").last!)
+    var note = ""
+    while true {
+        NSApp.activate(ignoringOtherApps: true)
+        let show = NSAlert()
+        show.messageText = "macseal recovery code"
+        show.informativeText = "Save this code in Apple Passwords. It unlocks your sealed files if this Mac is lost. It is never printed to the terminal."
+        let codeField = NSTextField(string: code)
+        codeField.isEditable = false
+        codeField.isSelectable = true
+        codeField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        codeField.frame = NSRect(x: 0, y: 0, width: 580, height: 24)
+        show.accessoryView = codeField
+        show.addButton(withTitle: "I saved it")
+        show.addButton(withTitle: "Cancel")
+        guard show.runModal() == .alertFirstButtonReturn else { return false }
+        let check = NSAlert()
+        check.messageText = "Confirm you saved the code"
+        check.informativeText = note + "Type the last group of the code."
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        check.accessoryView = input
+        check.window.initialFirstResponder = input
+        check.addButton(withTitle: "Confirm")
+        check.addButton(withTitle: "Show code again")
+        check.addButton(withTitle: "Cancel")
+        switch check.runModal() {
+        case .alertFirstButtonReturn:
+            if input.stringValue.trimmingCharacters(in: .whitespaces).uppercased() == last { return true }
+            note = "That does not match. "
+        case .alertSecondButtonReturn:
+            note = ""
+        default:
+            return false
+        }
+    }
+}
+
 func initKeys() throws {
     guard !FileManager.default.fileExists(atPath: seKeyURL.path) else { fail("already initialized: \(dir.path)") }
-    guard let tty = FileHandle(forWritingAtPath: "/dev/tty") else { fail("run init in a terminal") }
     var error: Unmanaged<CFError>?
     guard let access = SecAccessControlCreateWithFlags(
         nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], &error)
@@ -99,22 +153,21 @@ func initKeys() throws {
     let se = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
     let recovery = P256.KeyAgreement.PrivateKey()
     let code = encodeCode(recovery.rawRepresentation)
-    tty.write(Data("\nRecovery code (save it in Passwords, opening it now; it is not shown again):\n\(code)\n\n".utf8))
-    _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/open"), arguments: ["-a", "Passwords"])
-    let last = String(code.split(separator: "-").last!)
-    while true {
-        guard let answer = ask("Type the last group to confirm you saved it: ", echo: true) else { fail("cancelled; nothing was saved") }
-        if answer.uppercased() == last { break }
-        tty.write(Data("That does not match. Check the saved code and try again.\n".utf8))
-    }
+    print("Your recovery code is in a dialog on screen.")
+    let saved = confirmSaved(code)
+    if NSPasteboard.general.string(forType: .string)?.contains(code) == true { NSPasteboard.general.clearContents() }
+    guard saved else { fail("cancelled; nothing was saved") }
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try save(se.dataRepresentation, seKeyURL)
     try save(se.publicKey.x963Representation, sePubURL)
     try save(recovery.publicKey.x963Representation, recPubURL)
-    tty.write(Data("Saved. macseal is ready.\n".utf8))
+    print("Saved. macseal is ready.")
 }
 
 func seal() throws {
+    requireInit()
+    requirePipedInput("seal")
+    if isatty(1) != 0 { fail("refusing to print encrypted data to the terminal. Add > file.macseal") }
     let sePub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: sePubURL))
     let recPub = try P256.KeyAgreement.PublicKey(x963Representation: Data(contentsOf: recPubURL))
     let plain = FileHandle.standardInput.readDataToEndOfFile()
@@ -131,6 +184,8 @@ func seal() throws {
 }
 
 func open(reason: String) throws {
+    requireInit()
+    requirePipedInput("open")
     let v = parse(FileHandle.standardInput.readDataToEndOfFile())
     let context = LAContext()
     context.localizedReason = reason
@@ -141,9 +196,11 @@ func open(reason: String) throws {
 }
 
 func recover() throws {
+    requirePipedInput("recover")
     let v = parse(FileHandle.standardInput.readDataToEndOfFile())
-    guard let code = ask("Recovery code: ", echo: false) else { fail("recover needs a terminal") }
-    guard let raw = decodeCode(code) else { fail("invalid recovery code") }
+    var buffer = [CChar](repeating: 0, count: 512)
+    guard readpassphrase("Recovery code: ", &buffer, buffer.count, RPP_REQUIRE_TTY) != nil else { fail("recover needs a terminal") }
+    guard let raw = decodeCode(String(cString: buffer)) else { fail("invalid recovery code") }
     let recovery = try P256.KeyAgreement.PrivateKey(rawRepresentation: raw)
     let shared = try recovery.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: v.eph))
     try openBody(v, try unwrap(shared, eph: v.eph, recipient: recovery.publicKey.x963Representation, wrap: v.recWrap))
@@ -156,7 +213,7 @@ do {
     case "seal": try seal()
     case "open": try open(reason: args.count > 1 ? args[1] : "decrypt a macseal file")
     case "recover": try recover()
-    default: fail("usage: macseal init | seal < plain > file.macseal | open [reason] < file.macseal | recover < file.macseal")
+    default: fail(usage)
     }
 } catch {
     fail("\(error)")

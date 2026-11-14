@@ -5,11 +5,10 @@ Encrypts files to a Secure Enclave key on this Mac. Decrypting needs Touch ID or
 ## Install
 
 ```
-swiftc -O macseal.swift -o ~/.local/bin/macseal
-macseal init
+swiftc -O macseal.swift -o ~/.local/bin/macseal && macseal init
 ```
 
-`init` shows a recovery code (`MACSEAL-XXXX-…`) once and opens Passwords so you can save it. Nothing is written until you type back its last group.
+`init` shows a recovery code (`MACSEAL-XXXX-…`) in a dialog, never in the terminal. Save it in Apple Passwords. Nothing is written until you type back its last group.
 
 ## Use
 
