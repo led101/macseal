@@ -113,18 +113,6 @@ struct Sealed {
     }
 }
 
-func installEditMenu() {
-    let edit = NSMenu(title: "Edit")
-    edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-    edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
-    edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
-    let item = NSMenuItem()
-    item.submenu = edit
-    let main = NSMenu()
-    main.addItem(item)
-    NSApp.mainMenu = main
-}
-
 final class CopyButtonTarget: NSObject {
     let code: String
     init(_ code: String) { self.code = code }
@@ -206,7 +194,6 @@ func checkAlert(_ note: String) -> (NSAlert, NSTextField) {
 
 func confirmSaved(_ code: String) -> Bool {
     NSApplication.shared.setActivationPolicy(.accessory)
-    installEditMenu()
     let last = String(code.split(separator: "-").last!)
     let target = CopyButtonTarget(code)
     var note = ""
@@ -296,8 +283,6 @@ do {
     }
 } catch CryptoKitError.authenticationFailure {
     fail("could not decrypt: wrong key or recovery code, or the file was modified")
-} catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
-    fail("cancelled")
 } catch {
     fail("\(error)")
 }
